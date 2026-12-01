@@ -6,6 +6,10 @@ Same rules and output files as geoCoverageAnalysis.R (amCapacityAnalysis, amCatc
     <name>_coverage_analysis_<subset>.csv  the capacity table
     <name>_zonal_stats_<subset>.csv        coverage by admin zone (when zones are given)
 
+and one file the R engine does not write (written when there are catchments):
+    <name>_catchment_count_<subset>.tif    how many catchments cover each cell, on the population
+                                           left's grid, as the pipeline burns it from the catchments
+
 Each facility's work is done on the cells it reaches, not on the whole raster. Travel time is
 computed towards the facility unless the direction is "from".
 
@@ -30,9 +34,11 @@ from fractions import Fraction
 
 import geopandas as gpd
 import numpy as np
+import rasterio
 import shapely
 from affine import Affine
 from rasterio import features
+from rasterio.windows import Window
 from shapely.geometry import MultiPolygon, shape
 
 from . import facilities as fac
@@ -324,6 +330,28 @@ def outline_packed(packed, shape_, transform, r0, c0):
     return outline(mask.astype(np.bool_), transform, r0, c0).wkb
 
 
+_COUNT_ROWS = 512  # rows of the count file converted and written at a time
+
+
+def write_count(path, count, left, reference):
+    """The number of catchments covering each cell, written as the analytics pipeline writes its
+    flattened catchment raster (VectorOverlapCountRasterizer(dtype="int16").rasterize_file over
+    the catchment file): the reference raster's profile as rasterio reads it (its data type, no
+    compression), no-data value -1 where the reference has no data, the count elsewhere.
+
+    `left` is the population left as it was written to `reference`; only its no-data cells are
+    read. The count is converted to the file's type a band of rows at a time."""
+    with rasterio.open(reference) as ref:
+        profile = ref.meta.copy()
+    profile["nodata"] = -1
+    height, width = count.shape
+    with rasterio.open(path, "w", **profile) as dst:
+        for r in range(0, height, _COUNT_ROWS):
+            block = count[r : r + _COUNT_ROWS].astype(profile["dtype"])
+            block[np.isnan(left[r : r + _COUNT_ROWS])] = -1
+            dst.write(block, 1, window=Window(0, r, width, block.shape[0]))
+
+
 def zonal_table(admin, zone_col, pop, resid, transform):
     """Population and population left by admin zone (v.to.rast on `cat`, then r.univar by zone).
 
@@ -410,7 +438,7 @@ def run(
     threads=None,
 ):
     check_options(analysis_type, knights_move)
-    timings = {"allocation": 0.0}
+    timings = {"allocation": 0.0, "catchment count": 0.0}
     t0 = time.perf_counter()
     landcover, lc_nodata, dtm, speed, scenario_rows, transform, crs = read_surface(
         lcv, dem, scenarios
@@ -467,6 +495,7 @@ def run(
 
     t_loop = time.perf_counter()
     table_rows, catchments = [], []
+    count = None  # catchments covering each cell, made at the first catchment
     # one process for four threads draws the catchments; with few threads the threads draw them.
     # The processes are forked here, before any thread exists and whatever script called the
     # engine (a spawned process would import that script again), so on Linux only.
@@ -567,6 +596,16 @@ def run(
                             )
                             # the outline no longer depends on the facilities that follow: drawn aside
                             mask = (tt >= 0) & (tt <= limit)
+                            t2 = time.perf_counter()
+                            if count is None:
+                                count = np.zeros(
+                                    resid.shape,
+                                    np.int16 if len(order) < 2**15 else np.int32,
+                                )
+                            count[r0 : r0 + mask.shape[0], c0 : c0 + mask.shape[1]] += (
+                                mask
+                            )
+                            timings["catchment count"] += time.perf_counter() - t2
                             if drawers is None:
                                 drawn = pool.submit(outline, mask, transform, r0, c0)
                             else:
@@ -614,18 +653,22 @@ def run(
 
     t0 = time.perf_counter()
     out = resid if resid_is_double else resid.astype(np.float32)
-    rasters.write_array(
-        os.path.join(output_dir, f"{name}_pop_resid_{subset}.tif"),
-        out,
-        math.nan,
-        transform,
-        crs,
-    )
+    resid_path = os.path.join(output_dir, f"{name}_pop_resid_{subset}.tif")
+    rasters.write_array(resid_path, out, math.nan, transform, crs)
     if catchments:
         layer = f"{name}_catchment_{subset}"
         gpd.GeoDataFrame(catchments, geometry="geometry", crs=crs.to_wkt()).to_file(
             os.path.join(output_dir, layer + ".gpkg"), layer=layer, driver="GPKG"
         )
+        t2 = time.perf_counter()
+        write_count(
+            os.path.join(output_dir, f"{name}_catchment_count_{subset}.tif"),
+            count,
+            out,
+            resid_path,
+        )
+        timings["catchment count"] += time.perf_counter() - t2
+    del out, count
 
     order_name = f"amOrderValues_{order_col}"
     ranking = {x: v for x, v in zip(hf[ID], hf[order_col])}

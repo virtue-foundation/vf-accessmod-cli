@@ -7,7 +7,8 @@ _This software is a modified version of the World Health Organization's "Accessm
 ## Engines
 
 The accessibility and coverage analyses have two engines. The container's `ACCESSMOD_ENGINE`
-environment variable chooses one; requests, output files and their names are the same.
+environment variable chooses one; requests, output files and their names are the same (`native`
+writes one file more, below).
 
 - `grass` (default): the R scripts over GRASS.
 - `native`: the in-memory engine in `src/native` (Python, numba). It does the anisotropic
@@ -21,6 +22,12 @@ Known differences: two reporting columns of the capacity table (`amPopCoveredPer
 `amCorrPopTime`) agree to about nine digits, the `*report.txt` and log files of the R scripts
 are not written. R's extended-precision steps are done in whole-number arithmetic, so the results
 are the same on any machine.
+
+`native`'s coverage analysis also writes `<name>_catchment_count_<subset>.tif`: how many
+catchments cover each cell, on the population left's grid. It is the analytics pipeline's
+flattened catchment raster as the pipeline burns it from the catchment file (same values, data
+type, no-data value -1 and grid), so the pipeline can take it instead of burning hundreds of
+large polygons. `grass` does not write it; the pipeline then burns the catchments as before.
 
 In the coverage analysis `native` searches several facilities' travel times at once, one thread
 per processor unless `ACCESSMOD_THREADS` says otherwise (fewer when memory is short); the results

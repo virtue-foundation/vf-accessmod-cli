@@ -8,6 +8,7 @@ np = pytest.importorskip("numpy")
 pytest.importorskip("numba")
 rasterio = pytest.importorskip("rasterio")
 gpd = pytest.importorskip("geopandas")
+features = pytest.importorskip("rasterio.features")
 from_origin = pytest.importorskip("rasterio.transform").from_origin
 geometry = pytest.importorskip("shapely.geometry")
 accessibility = pytest.importorskip("native.accessibility")
@@ -223,6 +224,73 @@ def test_coverage_shares_the_population_out(region):
     assert set(catchments.columns) == {"length", "xid", "name", "type", "geometry"}
 
 
+def _coverage(paths, out, capacities="beds"):
+    return coverage.run(
+        paths["lcv.tif"],
+        paths["dem.tif"],
+        paths["pop.tif"],
+        paths["scenarios.csv"],
+        paths["hf.gpkg"],
+        "T",
+        str(out),
+        "vfmRelevanceScore",
+        "name",
+        60,
+        "w_x",
+        capacities,
+        paths["admin.gpkg"],
+        "NAME_1",
+    )
+
+
+def test_catchment_count_is_the_sum_of_the_catchments(region):
+    paths, out = region
+    _coverage(paths, out)
+    with rasterio.open(out / "T_pop_resid_w_x.tif") as f:
+        left, left_meta = f.read(1), f.meta
+    catchments = gpd.read_file(out / "T_catchment_w_x.gpkg")
+    masks = [
+        features.rasterize(
+            [g], out_shape=left.shape, transform=left_meta["transform"], dtype="int16"
+        )
+        for g in catchments.geometry
+    ]
+    expected = np.where(np.isnan(left), -1, np.sum(masks, axis=0))
+    # the first facility's small catchment lies inside the second's
+    assert len(masks) == 2 and {1, 2} <= set(np.unique(expected).tolist())
+    with rasterio.open(out / "T_catchment_count_w_x.tif") as f:
+        assert np.array_equal(f.read(1), expected)
+        # the pipeline's flattened catchment raster: the population left's grid and data type,
+        # no compression, -1 for no data
+        assert f.meta == {**left_meta, "nodata": -1}
+        assert f.compression is None
+
+
+def test_catchment_count_changes_no_other_output(region, monkeypatch):
+    paths, out = region
+    _coverage(paths, out / "with")
+    monkeypatch.setattr(coverage, "write_count", lambda *args: None)
+    _coverage(paths, out / "without")
+    without = sorted(p.name for p in (out / "without").iterdir())
+    assert sorted(p.name for p in (out / "with").iterdir()) == sorted(
+        [*without, "T_catchment_count_w_x.tif"]
+    )
+    for name in ("T_coverage_analysis_w_x.csv", "T_zonal_stats_w_x.csv"):
+        assert (out / "with" / name).read_text() == (out / "without" / name).read_text()
+    with (
+        rasterio.open(out / "with" / "T_pop_resid_w_x.tif") as a,
+        rasterio.open(out / "without" / "T_pop_resid_w_x.tif") as b,
+    ):
+        pa, pb = dict(a.profile), dict(b.profile)
+        assert math.isnan(pa.pop("nodata")) and math.isnan(pb.pop("nodata"))
+        assert pa == pb
+        assert np.array_equal(a.read(1), b.read(1), equal_nan=True)
+    a = gpd.read_file(out / "with" / "T_catchment_w_x.gpkg")
+    b = gpd.read_file(out / "without" / "T_catchment_w_x.gpkg")
+    assert a.drop(columns="geometry").equals(b.drop(columns="geometry"))
+    assert all(x.equals_exact(y, 0) for x, y in zip(a.geometry, b.geometry))
+
+
 def test_threads_and_windows_do_not_change_the_results(region, monkeypatch):
     paths, out = region
     slow = str(out / "slow.csv")
@@ -257,11 +325,12 @@ def test_threads_and_windows_do_not_change_the_results(region, monkeypatch):
     for other in ("four", "whole"):
         for name in ("T_coverage_analysis_w_x.csv", "T_zonal_stats_w_x.csv"):
             assert (out / other / name).read_text() == (out / "one" / name).read_text()
-        with (
-            rasterio.open(out / other / "T_pop_resid_w_x.tif") as a,
-            rasterio.open(out / "one" / "T_pop_resid_w_x.tif") as b,
-        ):
-            assert np.array_equal(a.read(1), b.read(1), equal_nan=True)
+        for name in ("T_pop_resid_w_x.tif", "T_catchment_count_w_x.tif"):
+            with (
+                rasterio.open(out / other / name) as a,
+                rasterio.open(out / "one" / name) as b,
+            ):
+                assert np.array_equal(a.read(1), b.read(1), equal_nan=True)
         a = gpd.read_file(out / other / "T_catchment_w_x.gpkg")
         b = gpd.read_file(out / "one" / "T_catchment_w_x.gpkg")
         assert a["xid"].tolist() == b["xid"].tolist()
