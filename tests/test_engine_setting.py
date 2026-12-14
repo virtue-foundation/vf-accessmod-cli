@@ -4,7 +4,14 @@ import sys
 import pytest
 
 import app as app_module
-from app import DIRECTION_ENV, ENGINE_ENV, _setting, selected_engine
+from app import (
+    DIRECTION_ENV,
+    ENGINE_ENV,
+    ENGINES,
+    LANDCOVER_ENGINE_ENV,
+    _setting,
+    selected_engine,
+)
 
 
 @pytest.fixture
@@ -15,6 +22,7 @@ def commands(monkeypatch):
     monkeypatch.setattr(app_module.job_runner, "tracked_subprocess", seen.append)
     monkeypatch.delenv(ENGINE_ENV, raising=False)
     monkeypatch.delenv(DIRECTION_ENV, raising=False)
+    monkeypatch.delenv(LANDCOVER_ENGINE_ENV, raising=False)
     return seen
 
 
@@ -80,3 +88,27 @@ def test_unknown_setting_is_refused(monkeypatch):
     monkeypatch.setenv(DIRECTION_ENV, "toHF")
     with pytest.raises(ValueError, match=DIRECTION_ENV):
         _setting(DIRECTION_ENV, app_module.DIRECTIONS)
+
+
+def test_land_cover_merge_has_its_own_setting(commands, monkeypatch):
+    src = app_module.job_runner.source_path
+    launcher = os.path.join(src, "run_native.py")
+    app_module.run_merge_landcover("RWA")
+    monkeypatch.setenv(ENGINE_ENV, "native")
+    app_module.run_merge_landcover("RWA")
+    monkeypatch.setenv(LANDCOVER_ENGINE_ENV, "native")
+    app_module.run_merge_landcover("RWA", skip_rivers=True, skip_artifacts=True)
+    app_module.run_merge_landcover("RWA")
+    assert commands[0][:2] == ["Rscript", os.path.join(src, "mergeLandCover.R")]
+    assert commands[1] == commands[0]
+    assert commands[3][:3] == [sys.executable, launcher, "landcover"]
+    assert commands[3][3:] == commands[0][2:]
+    assert "--clean-bridges" in commands[3]
+    assert "--clean-bridges" not in commands[2]
+    assert commands[2][commands[2].index("--b1") + 1] == "null"
+
+
+def test_unknown_land_cover_setting_is_refused(monkeypatch):
+    monkeypatch.setenv(LANDCOVER_ENGINE_ENV, "gdal")
+    with pytest.raises(ValueError, match=LANDCOVER_ENGINE_ENV):
+        _setting(LANDCOVER_ENGINE_ENV, ENGINES)

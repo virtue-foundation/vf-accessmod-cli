@@ -13,7 +13,7 @@ writes one file more, below).
 - `grass` (default): the R scripts over GRASS.
 - `native`: the in-memory engine in `src/native` (Python, numba). It does the anisotropic
   analysis without the knight's move; a request for the isotropic analysis or the knight's move
-  runs on the R scripts whatever the setting. Land cover merging always runs on the R scripts.
+  runs on the R scripts whatever the setting. Land cover merging has its own setting, below.
 
 `native` writes the same travel-time raster, speed raster, population left, catchments and zonal
 statistics as `grass`, cell for cell (checked against stored production results of Rwanda,
@@ -32,6 +32,17 @@ large polygons. `grass` does not write it; the pipeline then burns the catchment
 In the coverage analysis `native` searches several facilities' travel times at once, one thread
 per processor unless `ACCESSMOD_THREADS` says otherwise (fewer when memory is short); the results
 do not depend on the number of threads.
+
+`ACCESSMOD_LANDCOVER_ENGINE` chooses the engine of the land cover merge (`/merge_landcover`):
+`grass` (default, `mergeLandCover.R`) or `native` (`src/native/landcover.py`). `native` writes
+the same `<name>_merged_landcover.tif`: same values, data type, no-data value and grid. It
+follows the GRASS 8.4 sources of each step (`v.to.rast -d` for roads and rivers, `v.to.rast`
+areas for lakes, both page by page as v.to.rast's default 300 MB makes them, `r.patch` under
+the inverted barrier mask, the bridge cleaning, `r.out.gdal`'s type and no-data choice). On
+Mongolia's stored 2023 inputs and merged output (GRASS 7.8.7, 512 M cells, 100,762 roads,
+91,467 rivers, 1,584 lakes) it gives the stored result cell for cell, with the same data type,
+no-data value and geotransform, in 8 s on a laptop. Not written: the R script's `_report.txt`
+and log files.
 
 `ACCESSMOD_COVERAGE_DIRECTION` sets the travel direction of the coverage analysis for both
 engines: `to` the facilities (default, as in AccessMod 5) or `from` them. Up to v2.0.0 the
