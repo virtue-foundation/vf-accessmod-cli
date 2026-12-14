@@ -26,9 +26,11 @@ def _handle_job_conflict(_error):
 _REGION_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
 
 # Which engine runs the accessibility and coverage analyses: "grass" (the R scripts, the
-# default) or "native" (the in-memory engine in src/native). Land cover merging is always R.
+# default) or "native" (the in-memory engine in src/native).
 ENGINE_ENV = "ACCESSMOD_ENGINE"
 ENGINES = ("grass", "native")
+# Which engine merges the land cover: "grass" (mergeLandCover.R, the default) or "native".
+LANDCOVER_ENGINE_ENV = "ACCESSMOD_LANDCOVER_ENGINE"
 # Travel direction of the coverage analysis: "to" the facilities (the default) or "from" them.
 DIRECTION_ENV = "ACCESSMOD_COVERAGE_DIRECTION"
 DIRECTIONS = ("to", "from")
@@ -61,6 +63,7 @@ def _analysis_command(engine, analysis):
     script = {
         "accessibility": "accessibilityAnalysis.R",
         "coverage": "geoCoverageAnalysis.R",
+        "landcover": "mergeLandCover.R",
     }[analysis]
     return ["Rscript", os.path.join(job_runner.source_path, script)]
 
@@ -157,6 +160,7 @@ job_runner = JobRunner()
 
 # a wrong setting stops the app at start, not at the first request
 _setting(ENGINE_ENV, ENGINES)
+_setting(LANDCOVER_ENGINE_ENV, ENGINES)
 _setting(DIRECTION_ENV, DIRECTIONS)
 
 
@@ -244,7 +248,7 @@ def run_merge_landcover(
     region_string, skip_rivers=False, skip_lakes=False, skip_artifacts=False
 ):
     paths = FilePathHandler(region_string)
-    process = ["Rscript", os.path.join(job_runner.source_path, "mergeLandCover.R")]
+    process = _analysis_command(_setting(LANDCOVER_ENGINE_ENV, ENGINES), "landcover")
     process.extend(["--lcv", paths.path_landcover])
     process.extend(["--roads", paths.path_roads])
     if skip_rivers:
